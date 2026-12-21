@@ -1,7 +1,7 @@
 /**
  * What an AI needs to know to answer a question from this data.
  *
- * The same body of knowledge goes out in two shapes, so it lives in one place:
+ * The same body of knowledge goes out in three shapes, so it lives in one place:
  *
  * - `buildPrompt` is what the "Ask an AI" badge copies to the clipboard, for a
  *   person to paste into a chat. It can't assume the tool on the other end can
@@ -9,6 +9,10 @@
  * - `buildLlmsTxt` is the `llms.txt` served at the root of the published site,
  *   for an agent that arrived on its own. That reader has already fetched a URL
  *   to be reading this, so it skips straight to the parquet.
+ * - `buildSkillMd` is the `SKILL.md` of the agent skill in `skills/apoc-data/`,
+ *   installed with `npx skills add`. It ships next to the SQL in
+ *   `skills/apoc-data/quirks/`, which demonstrates each gotcha and is run
+ *   against every release by `tests/test_quirks.py`.
  *
  * Neither one has a schema written down in it. Everything specific -- columns,
  * types, row counts, date ranges, which file is the big one -- is read out of
@@ -20,10 +24,11 @@
  * chat with no way to fetch anything. llms.txt just links the manifest: its
  * reader demonstrably can fetch, and leaving the numbers out is what keeps the
  * committed copy at the repo root stable enough that its diffs mean something.
- * `scripts/gen-llms-txt.ts` writes both that copy and the one in `_site/`.
+ * `scripts/gen-llms-txt.ts` writes that copy, the one in `_site/`, and SKILL.md.
  */
 
 import {
+  APOC_URL,
   CSV_ZIP_FILE,
   publicCsvUrl,
   publicDataUrl,
@@ -83,7 +88,7 @@ ${csvCleaning({
 
 Things to know about this data, either way:
 
-${GOTCHAS}
+${renderGotchas()}
 
 My question: ${question || '<write your question here>'}
 
@@ -139,7 +144,12 @@ parsed from, read ${publicDataUrl('manifest.json')}, or run
 
 ## Things to know before you trust an answer
 
-${GOTCHAS}
+Each of these links to a DuckDB query that demonstrates it. The queries are run
+against every release, so the claims are current. Run
+${SKILL_RAW_URL}/views.sql
+first: it defines the table names they use.
+
+${renderGotchas((quirk) => `${SKILL_RAW_URL}/quirks/${quirk}.sql`)}
 
 ## Working from the CSVs instead
 
@@ -154,6 +164,7 @@ ${csvCleaning({
 - [manifest.json](${publicDataUrl('manifest.json')}): every table's columns, types, row counts and date ranges, and when the data was scraped, as JSON
 - [All CSVs, zipped](${publicCsvUrl(CSV_ZIP_FILE)}): for tools that can only read files attached to the chat
 - [Interactive explorer](${PUBLIC_SITE_BASE_URL}): the same data as a browser dashboard, with a SQL editor, over DuckDB-WASM
+- [Agent skill](${SKILL_URL}): all of the above, installable with \`npx skills add NickCrews/apoc-data\`
 - [Source repository](${REPO_URL}): the scraper, the CSV-to-Parquet converter, and a Python API and CLI for the releases
 - [APOC's own site](https://aws.state.ak.us/ApocReports/Campaign/): where this is scraped from, and the authority if the two ever disagree
 `;
@@ -178,21 +189,175 @@ ORDER BY raised DESC
 LIMIT 10;`;
 
 /**
+ * The SKILL.md for `skills/apoc-data/`, the agent skill installed with
+ * `npx skills add NickCrews/apoc-data`.
+ *
+ * Unlike llms.txt it is read from disk, next to `views.sql` and the `quirks/`
+ * queries, so it points at them by relative path and tells the agent to run
+ * them rather than take the gotchas on trust.
+ */
+export function buildSkillMd(manifest: Manifest): string {
+  return `---
+name: apoc-data
+description: Query and analyze Alaska campaign finance data from the Alaska Public Offices Commission (APOC) -- contributions, expenditures, filed reports, debts and registrations for Alaska candidates, PACs and groups, as Parquet over HTTPS with DuckDB. Use for any question about Alaska political donations, campaign fundraising or spending, donors, PACs or APOC filings. Covers the data's traps (in-kind gifts split across tables, 24 Hour Reports counted twice, filers renamed mid-cycle, report totals that don't chain) that otherwise give confident wrong answers.
+---
+
+# Alaska Campaign Finance Data (APOC)
+
+Every contribution, expenditure, debt and registration reported to the Alaska
+Public Offices Commission, rescraped from the state's site daily and
+republished at ${PUBLIC_SITE_BASE_URL} as typed Parquet and as APOC's raw
+CSVs. No key, no rate limit.
+
+## Getting at the data
+
+Query the Parquet directly over HTTPS with DuckDB, which fetches only the
+columns and row groups a query touches:
+
+${indent(EXAMPLE_QUERY, 4)}
+
+[views.sql](views.sql), next to this file, defines a view per table under the
+names below, so queries can say \`FROM income\` instead of the URL. Every
+query in [quirks/](quirks/) assumes it has run. From the DuckDB CLI:
+
+    cat views.sql quirks/in_kind_split_across_tables.sql | duckdb
+
+or from Python, \`con.execute(open("views.sql").read())\`, then query \`con\`.
+
+If you can't reach the network, ask the person you're working for for
+
+    ${publicCsvUrl(CSV_ZIP_FILE)}
+
+Do not answer from memory and do not estimate anything.
+
+## Tables
+
+${listTables(manifest)}
+
+For columns, types, row counts and date ranges, read
+${publicDataUrl('manifest.json')}, or run \`DESCRIBE income\` after views.sql.
+
+## Things to know before you trust an answer
+
+Each of these points at a query in [quirks/](quirks/). Its header comment
+states the claim and the workaround; running it shows the evidence, ending in
+a \`holds\` column that is true while the claim is. They're run against every
+release, so if one has stopped holding here, that's news: say so.
+
+When an answer depends on one of these, run the query rather than trusting the
+summary, and tell the person which workaround you applied.
+
+${renderGotchas((quirk) => `quirks/${quirk}.sql`)}
+
+## Working from the CSVs instead
+
+${csvCleaning({
+  names: 'the lowercase names in the manifest',
+})}
+
+## More
+
+- [llms.txt](${PUBLIC_SITE_BASE_URL}llms.txt): this guide as a web page
+- [Interactive explorer](${PUBLIC_SITE_BASE_URL}): the same data as a browser dashboard, with a SQL editor
+- [Source repository](${REPO_URL}): the scraper, the converter, and the tests that run these quirks
+- [APOC's own site](${APOC_URL}): where this is scraped from, and the authority if the two ever disagree
+`;
+}
+
+const SKILL_URL = `${REPO_URL}/tree/main/skills/apoc-data`;
+/** Raw rather than github.com's page, so an agent fetching it gets the SQL. */
+const SKILL_RAW_URL =
+  'https://raw.githubusercontent.com/NickCrews/apoc-data/main/skills/apoc-data';
+
+/**
  * The traps, which are the part of this that an agent can't work out from the
  * schema and won't discover from a query that returns a plausible number.
+ *
+ * `quirk` names the file in `skills/apoc-data/quirks/` that demonstrates the
+ * claim. `scripts/gen-llms-txt.ts` checks that every file there is named here
+ * and every name here is a file, so a claim can't lose its evidence.
  */
-const GOTCHAS = `- Money columns are decimal amounts. Negative amounts are refunds or
-  corrections.
-- filer_name is the candidate or group that filed the report. In income and
-  expenditures, last_business_name/first_name are the other party: the donor
-  for income, the payee for expenditures.
-- The same person or business is often spelled several different ways, so
-  grouping by name alone undercounts. Consider fuzzy matching or grouping on
-  a normalized name.
-- A few dates are data-entry typos (years like 1934 or 3030).
-- report_year is the reporting year, which is not always the year the
-  transaction happened — use the date column for that.
-- Transaction in 24 hour reports are re-reported in the following report, so don't include both in a total.`;
+export const GOTCHAS: { text: string; quirk?: string }[] = [
+  {
+    text: `Money columns are decimal amounts. Negative amounts are refunds or
+corrections.`,
+  },
+  {
+    text: `filer_name is the candidate or group that filed the report. In income and
+expenditures, last_business_name/first_name are the other party: the donor
+for income, the payee for expenditures.`,
+  },
+  {
+    text: `In-kind (payment_type = 'Non-Monetary') contributions are split between
+the two tables: each lands in only one of income or expenditures, so
+income alone undercounts what a campaign raised and won't match the report's
+total_income. To count every in-kind gift as income, UNION ALL BY NAME the
+income table with the Non-Monetary rows of expenditures; do the reverse for
+spending.`,
+    quirk: 'in_kind_split_across_tables',
+  },
+  {
+    text: `Transactions in 24 Hour Reports are re-reported in the filer's next
+regular report, so leave report_type LIKE '24 Hour%' out of totals.`,
+    quirk: 'twenty_four_hour_reports_repeat',
+  },
+  {
+    text: `report_type is sometimes NULL, and \`report_type NOT LIKE '24 Hour%'\`
+silently drops those rows. Write
+\`coalesce(report_type, '') NOT LIKE '24 Hour%'\`.`,
+    quirk: 'null_report_type',
+  },
+  {
+    text: `A filer can change its name mid-cycle: a candidate for governor who picks a
+running mate goes from "Dave Bronson" to "Dave Bronson / Josh Church", and
+there is no filer ID. Map the names that belong together before grouping by
+filer.`,
+    quirk: 'filer_renamed_mid_cycle',
+  },
+  {
+    text: `campaign_form's summary numbers are consistent within a report but don't
+chain between reports: closing cash often isn't the next report's beginning
+cash. Don't build a running balance by chaining reports; say which report a
+total came from.`,
+    quirk: 'report_totals_dont_chain',
+  },
+  {
+    text: `campaign_form has no unique key and some exact duplicate rows, so
+SELECT DISTINCT * EXCLUDE (result) before summing it, and watch for fan-out
+when joining to it on (name, report_type, report_year, submitted). Amended
+reports replace their originals, so there's no superseded version to filter.`,
+    quirk: 'campaign_form_has_no_key',
+  },
+  {
+    text: `The same person or business is often spelled several different ways, so
+grouping by name alone undercounts. Group on a normalized name at least, and
+consider fuzzy matching.`,
+    quirk: 'names_spelled_many_ways',
+  },
+  {
+    text: `Most income rows are small payroll deductions to union and employee PACs,
+so counting rows isn't counting donors or donations.`,
+    quirk: 'payroll_deduction_dominates_row_counts',
+  },
+  {
+    text: `report_year is the reporting year, which is often not the year the
+transaction happened — use the date column for that. A few dates are
+data-entry typos (years like 1934 or 3015).`,
+    quirk: 'dates_need_care',
+  },
+];
+
+/**
+ * The gotchas as a markdown list. With `evidence`, each one that has a quirk
+ * query gets a line pointing at it.
+ */
+function renderGotchas(evidence?: (quirk: string) => string): string {
+  return GOTCHAS.map(({ text, quirk }) => {
+    const lines = text.split('\n');
+    if (evidence && quirk) lines.push(`Evidence: ${evidence(quirk)}`);
+    return `- ${lines.join('\n  ')}`;
+  }).join('\n');
+}
 
 /**
  * What APOC's raw CSV exports need before they're queryable.

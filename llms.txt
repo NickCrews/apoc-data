@@ -48,18 +48,56 @@ parsed from, read https://nickcrews.github.io/apoc-data/data/manifest.json, or r
 
 ## Things to know before you trust an answer
 
+Each of these links to a DuckDB query that demonstrates it. The queries are run
+against every release, so the claims are current. Run
+https://raw.githubusercontent.com/NickCrews/apoc-data/main/skills/apoc-data/views.sql
+first: it defines the table names they use.
+
 - Money columns are decimal amounts. Negative amounts are refunds or
   corrections.
 - filer_name is the candidate or group that filed the report. In income and
   expenditures, last_business_name/first_name are the other party: the donor
   for income, the payee for expenditures.
+- In-kind (payment_type = 'Non-Monetary') contributions are split between
+  the two tables: each lands in only one of income or expenditures, so
+  income alone undercounts what a campaign raised and won't match the report's
+  total_income. To count every in-kind gift as income, UNION ALL BY NAME the
+  income table with the Non-Monetary rows of expenditures; do the reverse for
+  spending.
+  Evidence: https://raw.githubusercontent.com/NickCrews/apoc-data/main/skills/apoc-data/quirks/in_kind_split_across_tables.sql
+- Transactions in 24 Hour Reports are re-reported in the filer's next
+  regular report, so leave report_type LIKE '24 Hour%' out of totals.
+  Evidence: https://raw.githubusercontent.com/NickCrews/apoc-data/main/skills/apoc-data/quirks/twenty_four_hour_reports_repeat.sql
+- report_type is sometimes NULL, and `report_type NOT LIKE '24 Hour%'`
+  silently drops those rows. Write
+  `coalesce(report_type, '') NOT LIKE '24 Hour%'`.
+  Evidence: https://raw.githubusercontent.com/NickCrews/apoc-data/main/skills/apoc-data/quirks/null_report_type.sql
+- A filer can change its name mid-cycle: a candidate for governor who picks a
+  running mate goes from "Dave Bronson" to "Dave Bronson / Josh Church", and
+  there is no filer ID. Map the names that belong together before grouping by
+  filer.
+  Evidence: https://raw.githubusercontent.com/NickCrews/apoc-data/main/skills/apoc-data/quirks/filer_renamed_mid_cycle.sql
+- campaign_form's summary numbers are consistent within a report but don't
+  chain between reports: closing cash often isn't the next report's beginning
+  cash. Don't build a running balance by chaining reports; say which report a
+  total came from.
+  Evidence: https://raw.githubusercontent.com/NickCrews/apoc-data/main/skills/apoc-data/quirks/report_totals_dont_chain.sql
+- campaign_form has no unique key and some exact duplicate rows, so
+  SELECT DISTINCT * EXCLUDE (result) before summing it, and watch for fan-out
+  when joining to it on (name, report_type, report_year, submitted). Amended
+  reports replace their originals, so there's no superseded version to filter.
+  Evidence: https://raw.githubusercontent.com/NickCrews/apoc-data/main/skills/apoc-data/quirks/campaign_form_has_no_key.sql
 - The same person or business is often spelled several different ways, so
-  grouping by name alone undercounts. Consider fuzzy matching or grouping on
-  a normalized name.
-- A few dates are data-entry typos (years like 1934 or 3030).
-- report_year is the reporting year, which is not always the year the
-  transaction happened — use the date column for that.
-- Transaction in 24 hour reports are re-reported in the following report, so don't include both in a total.
+  grouping by name alone undercounts. Group on a normalized name at least, and
+  consider fuzzy matching.
+  Evidence: https://raw.githubusercontent.com/NickCrews/apoc-data/main/skills/apoc-data/quirks/names_spelled_many_ways.sql
+- Most income rows are small payroll deductions to union and employee PACs,
+  so counting rows isn't counting donors or donations.
+  Evidence: https://raw.githubusercontent.com/NickCrews/apoc-data/main/skills/apoc-data/quirks/payroll_deduction_dominates_row_counts.sql
+- report_year is the reporting year, which is often not the year the
+  transaction happened — use the date column for that. A few dates are
+  data-entry typos (years like 1934 or 3015).
+  Evidence: https://raw.githubusercontent.com/NickCrews/apoc-data/main/skills/apoc-data/quirks/dates_need_care.sql
 
 ## Working from the CSVs instead
 
@@ -84,5 +122,6 @@ They are APOC's raw exports, and need cleaning first:
 - [manifest.json](https://nickcrews.github.io/apoc-data/data/manifest.json): every table's columns, types, row counts and date ranges, and when the data was scraped, as JSON
 - [All CSVs, zipped](https://nickcrews.github.io/apoc-data/apoc-csvs.zip): for tools that can only read files attached to the chat
 - [Interactive explorer](https://nickcrews.github.io/apoc-data/): the same data as a browser dashboard, with a SQL editor, over DuckDB-WASM
+- [Agent skill](https://github.com/NickCrews/apoc-data/tree/main/skills/apoc-data): all of the above, installable with `npx skills add NickCrews/apoc-data`
 - [Source repository](https://github.com/NickCrews/apoc-data): the scraper, the CSV-to-Parquet converter, and a Python API and CLI for the releases
 - [APOC's own site](https://aws.state.ak.us/ApocReports/Campaign/): where this is scraped from, and the authority if the two ever disagree

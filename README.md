@@ -32,8 +32,9 @@ questions the dashboard doesn't answer.
 Hand that URL to any agent that can fetch a URL — Claude Code, Cursor, Codex, a
 ChatGPT with browsing on — and it has everything it needs: the parquet URLs, the
 full schema with row counts and date ranges, and the caveats that otherwise
-produce a confident wrong answer (names spelled six different ways, amended
-reports double-counting, `report_year` not being the year the money moved).
+produce a confident wrong answer (names spelled six different ways, in-kind
+gifts split between the income and expenditure tables, 24 Hour Reports counted
+twice, `report_year` not being the year the money moved).
 
 It doesn't repeat the schema — that's in
 [`manifest.json`](https://nickcrews.github.io/apoc-data/data/manifest.json),
@@ -45,6 +46,20 @@ For tools that *can't* fetch a URL — ChatGPT and Gemini, mostly — the
 the same guidance as a prompt, with the full schema spelled out inline and your
 question filled in, and points you at
 [the CSV zip](https://nickcrews.github.io/apoc-data/apoc-csvs.zip) to attach.
+
+### As an agent skill
+
+```shell
+npx skills add NickCrews/apoc-data
+```
+
+installs [`skills/apoc-data`](skills/apoc-data) into Claude Code, Cursor, Codex
+and the other agents [skills](https://github.com/vercel-labs/skills) supports.
+It carries the same guidance, plus a DuckDB query per caveat in
+[`quirks/`](skills/apoc-data/quirks) that demonstrates it, so the agent can
+check a claim rather than take it on trust. Those queries run against every
+release (`tests/test_quirks.py`), so a caveat that stops being true fails CI
+instead of quietly misleading.
 
 There's also an [AGENTS.md](AGENTS.md) for agents working on this repo rather
 than on the data.
@@ -212,13 +227,29 @@ _site/
   llms.txt              the schema and caveats, for AI agents
 ```
 
-`llms.txt` and the "Ask an AI" prompt are two renderings of one source,
-[`web/src/aiGuide.ts`](web/src/aiGuide.ts) — edit the caveats there, never in
-`llms.txt`, and both change together. A copy of `llms.txt` is committed at the
-repo root so its wording is reviewable in a diff; refresh it with
+`llms.txt`, the agent skill's `SKILL.md` and the "Ask an AI" prompt are three
+renderings of one source, [`web/src/aiGuide.ts`](web/src/aiGuide.ts) — edit the
+caveats there, never in the generated files, and they change together. A copy
+of `llms.txt` is committed at the repo root so its wording is reviewable in a
+diff, and `skills/apoc-data/SKILL.md` is committed because `npx skills add`
+installs straight from the repo; refresh both with
 
 ```shell
 cd web && npx tsx ../scripts/gen-llms-txt.ts
 ```
 
-It holds no row counts or timestamps, so it only changes when you change it.
+They hold no row counts or timestamps, so they only change when you change them.
+
+### Data quirks
+
+Each caveat that makes a checkable claim cites a query in
+[`skills/apoc-data/quirks/`](skills/apoc-data/quirks): a header comment stating
+the claim and the workaround, then SQL whose result has a `holds` column. The
+generator refuses to run if a caveat and a query don't cite each other.
+
+```shell
+uv run pytest tests/test_quirks.py                        # against the published data
+APOC_DATA_DIR=_site/data uv run pytest tests/test_quirks.py  # against a local convert
+```
+
+CI runs them after every scrape, against the new release.

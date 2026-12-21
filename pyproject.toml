@@ -25,6 +25,7 @@ convert = [
 dev = [
     "apoc-data[scrape]",
     "apoc-data[convert]",
+    "pytest",
     "ruff",
 ]
 
