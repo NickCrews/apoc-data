@@ -1,0 +1,52 @@
+name: Check Data Quirks
+
+# Runs skills/apoc-data/quirks/*.sql, which back every claim the agent skill,
+# llms.txt and the "Ask an AI" prompt make about the data. A failure means a
+# documented quirk stopped being true (APOC fixed or changed something): update
+# the quirk and the gotcha in web/src/aiGuide.ts that cites it. It doesn't hold
+# back the release or the site; the data is still the data.
+
+on:
+  workflow_run:
+    workflows: ["Scrape and Release"]
+    types:
+      - completed
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check_quirks:
+    name: Check Data Quirks
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      # After a scrape, check the release it just made rather than the published
+      # site, which is rebuilt from it concurrently. Otherwise the published
+      # Parquet is the data in question, and is quicker to reach.
+      - name: Convert the new release
+        if: github.event_name == 'workflow_run'
+        env:
+          GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="$(uv run apoc-data release get latest --json | jq -r .tag)"
+          uv run apoc-data release download "$tag" --destination scraped
+          uv run apoc-data convert --source scraped --destination parquet
+          echo "APOC_DATA_DIR=$PWD/parquet" >> "$GITHUB_ENV"
+
+      - name: Check quirks
+        run: uv run pytest tests/test_quirks.py -v
